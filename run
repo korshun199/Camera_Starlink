@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Единый исполняемый скрипт run для Олежки.
+# Проект: Camera_Starlink
+# ==============================================================================
+set -eo pipefail
+
+trap 'stty sane 2>/dev/null || true' EXIT
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_DIR="${SCRIPT_DIR}/logs"
+mkdir -p "${LOG_DIR}"
+
+LOG_FILE="${LOG_DIR}/latest.log"
+TIMESTAMP="$(date +'%Y%m%d_%H%M%S')"
+HIST_LOG="${LOG_DIR}/${TIMESTAMP}_run.log"
+
+echo -e "\x1b[1;36m=== [RUN START] $(date +'%Y-%m-%d %H:%M:%S') ===\x1b[0m" | tee "${LOG_FILE}" | tee "${HIST_LOG}"
+
+(
+    ACTION="${1:-status}"
+
+    case "${ACTION}" in
+        status)
+            echo -e "\x1b[1;33m[СТАТУС СТЕНДА Camera_Starlink]\x1b[0m"
+            echo "1. Диагностика комплекса оператора («Глаза и Руки»):"
+            python3 "${SCRIPT_DIR}/scripts/masha_operator.py" doctor || true
+
+            echo "2. Сетевой интерфейс камеры (enp0s31f6):"
+            ip -br addr show enp0s31f6 2>/dev/null || true
+            ethtool enp0s31f6 2>/dev/null | grep -E 'Speed|Duplex|Link detected' || true
+
+            echo "3. Подключенные USB-устройства видео и UART:"
+            ls -la /dev/v4l/by-id/ 2>/dev/null || echo "   -> Видеоустройства не обнаружены."
+            ls -la /dev/serial/by-id/ 2>/dev/null || echo "   -> Последовательные порты не обнаружены."
+            ;;
+
+        doctor)
+            echo -e "\x1b[1;36m=== [МАШЕНЬКА: ПОЛНЫЙ ТЕСТ ГЛАЗ И РУК] ===\x1b[0m"
+            python3 "${SCRIPT_DIR}/scripts/masha_operator.py" doctor
+            ;;
+
+        snap)
+            OUT_FRAME="${LOG_DIR}/snap_${TIMESTAMP}.png"
+            echo -e "\x1b[1;36m=== [МАШЕНЬКА: ЗАХВАТ КАДРА С ВИДЕОВХОДА] ===\x1b[0m"
+            python3 "${SCRIPT_DIR}/scripts/masha_operator.py" snap "${OUT_FRAME}"
+            ln -sf "${OUT_FRAME}" "${LOG_DIR}/screen_latest.png"
+            echo -e "Кадр сохранён: \x1b[1;32m${OUT_FRAME}\x1b[0m"
+            ;;
+
+        camera-scan)
+            IFACE="enp0s31f6"
+            echo -e "\x1b[1;36m=== [МАШЕНЬКА: ПОИСК СИГНАЛОВ СПЕЦКАМЕРЫ НА ${IFACE}] ===\x1b[0m"
+            echo "1. Проверка физического линка:"
+            ethtool "${IFACE}" 2>/dev/null | grep -E 'Speed|Duplex|Link detected' || true
+            echo "2. ARP-сканирование подсети:"
+            sudo arp-scan --interface="${IFACE}" --localnet 2>&1 || true
+            echo "3. Перехват пакетов (таймаут 15 сек)..."
+            sudo timeout 15 tcpdump -i "${IFACE}" -nn -e -l -c 30 2>&1 || true
+            ;;
+
+        stream-record)
+            MCAST_URL="${2:-udp://239.168.88.100:55003}"
+            DURATION="${3:-5}"
+            OUT_TS="${LOG_DIR}/stream_${TIMESTAMP}.ts"
+            echo -e "\x1b[1;36m=== [МАШЕНЬКА: ЗАПИСЬ ПОТОКА С КАМЕРЫ (${DURATION} сек)] ===\x1b[0m"
+            echo "Источник: ${MCAST_URL}"
+            timeout "$((DURATION + 3))" ffmpeg -hide_banner -loglevel info -y \
+                -i "${MCAST_URL}" -t "${DURATION}" -c copy "${OUT_TS}" 2>&1 || true
+            if [ -s "${OUT_TS}" ]; then
+                echo -e "\x1b[1;32m[УСПЕХ] Поток записан: ${OUT_TS}\x1b[0m"
+                ls -lh "${OUT_TS}"
+            else
+                echo -e "\x1b[1;31m[ВНИМАНИЕ] Поток не получен или пуст.\x1b[0m"
+            fi
+            ;;
+
+        net-setup)
+            CAM_SUBNET="${2:-192.168.88.130/24}"
+            echo -e "\x1b[1;36m=== [МАШЕНЬКА: НАСТРОЙКА IP ${CAM_SUBNET} ДЛЯ КАМЕРЫ] ===\x1b[0m"
+            sudo nmcli con mod "LOCAL NET" ipv4.method manual ipv4.addresses "${CAM_SUBNET}" ipv4.gateway ""
+            sudo nmcli con up "LOCAL NET" || true
+            ip -br addr show enp0s31f6
+            ;;
+
+        *)
+            echo "Использование: ./run [status|doctor|snap|camera-scan|stream-record|net-setup]"
+            ;;
+    esac
+) 2>&1 | tee -a "${LOG_FILE}" | tee -a "${HIST_LOG}"
+
+echo -e "\x1b[1;32m=== [RUN COMPLETE] Лог сохранен в: ${LOG_FILE} ===\x1b[0m" | tee -a "${LOG_FILE}" | tee -a "${HIST_LOG}"
