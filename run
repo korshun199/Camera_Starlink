@@ -83,8 +83,42 @@ echo -e "\x1b[1;36m=== [RUN START] $(date +'%Y-%m-%d %H:%M:%S') ===\x1b[0m" | te
             ip -br addr show enp0s31f6
             ;;
 
+        make-live-usb)
+            TARGET_DEV="${2:-/dev/sda}"
+            ISO_PATH="/home/oleg/Downloads/archlinux-x86_64.iso"
+            SCRIPT_PATH="${SCRIPT_DIR}/scripts/dump_and_unlock_camera_ssd.sh"
+            echo -e "\x1b[1;36m=== [МАШЕНЬКА: СОЗДАНИЕ ЗАГРУЗОЧНОЙ ФЛЕШКИ VENTOY НА ${TARGET_DEV}] ===\x1b[0m"
+            if [ ! -b "${TARGET_DEV}" ]; then
+                echo -e "\x1b[1;31m[ОШИБКА] Устройство ${TARGET_DEV} не найдено!\x1b[0m"
+                exit 1
+            fi
+            if [ ! -s "${ISO_PATH}" ]; then
+                echo -e "\x1b[1;31m[ОШИБКА] Образ ${ISO_PATH} еще не скачан!\x1b[0m"
+                exit 1
+            fi
+            echo "1. Размонтирование разделов на ${TARGET_DEV}..."
+            sudo umount "${TARGET_DEV}"* 2>/dev/null || true
+            echo "2. Установка Ventoy (GPT, SecureBoot) на ${TARGET_DEV}..."
+            printf "y\ny\n" | sudo /tmp/ventoy/ventoy-1.0.99/Ventoy2Disk.sh -I -g -s "${TARGET_DEV}"
+            echo "3. Ожидание регистрации новых разделов..."
+            sleep 2
+            sudo partprobe "${TARGET_DEV}" 2>/dev/null || true
+            echo "4. Монтирование созданного раздела данных..."
+            MNT_DIR="/mnt/ventoy_setup"
+            sudo mkdir -p "${MNT_DIR}"
+            sudo mount "${TARGET_DEV}1" "${MNT_DIR}"
+            echo "5. Копирование Live ISO на флешку (${ISO_PATH})..."
+            sudo cp -v "${ISO_PATH}" "${MNT_DIR}/"
+            echo "6. Копирование скрипта дампа на флешку..."
+            sudo cp -v "${SCRIPT_PATH}" "${MNT_DIR}/"
+            echo "7. Сброс кэша диска (sync) и размонтирование..."
+            sudo sync
+            sudo umount "${MNT_DIR}"
+            echo -e "\x1b[1;32m[УСПЕХ] Загрузочная флешка готова! На ней записан Live Linux и скрипт дампа.\x1b[0m"
+            ;;
+
         *)
-            echo "Использование: ./run [status|doctor|snap|camera-scan|stream-record|net-setup]"
+            echo "Использование: ./run [status|doctor|snap|camera-scan|stream-record|net-setup|make-live-usb]"
             ;;
     esac
 ) 2>&1 | tee -a "${LOG_FILE}" | tee -a "${HIST_LOG}"
